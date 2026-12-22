@@ -1,111 +1,26 @@
-# Payment Reconciliation Engine
+# Card Payment Reconciliation — case study
 
-Automated reconciliation system that compares internal ledger transactions against card provider records, detects missing refunds, and resolves false mismatches.
+> Production code is proprietary (Tranzify, fintech: wallets and virtual cards). This repo is a write-up of the approach. Sanitized examples will be added here.
 
 ## Problem
 
-Fintech platforms that issue virtual cards deal with transaction data from multiple sources: internal ledger, card provider webhooks, and batch sync jobs. Discrepancies are inevitable — webhook duplicates, delayed refunds, timezone mismatches, and rounding differences all create noise that buries real problems.
+Card operations reached our ledger in two ways: card-provider webhooks and a periodic sync job. The two sources disagreed. Some purchases arrived twice. Some refunds never reached the ledger. A naive comparison also produced a lot of false mismatches, which hid the real problems.
 
-Manual reconciliation doesn't scale: a team reviewing hundreds of transactions daily will miss edge cases.
+## What I built
 
-## Solution
+A reconciliation workflow that compares the internal ledger with the card provider's records and sorts every difference into one of two groups: a real problem or an explainable mismatch.
 
-This engine automates the full reconciliation lifecycle:
+## Result
 
-```
-Ledger Transactions ──┐
-                      ├──▶ Matching Engine ──▶ Discrepancy Report ──▶ Auto-Resolution
-Provider Records ─────┘
-```
+- Found **7 card refunds** that were missing from the ledger.
+- Explained **52 false mismatches**, so the team stopped chasing them.
+- Reconciled **duplicate card purchases** that arrived through both the webhooks and the sync job.
 
-### What it catches
+## Related work on the same platform
 
-| Issue | Detection Method |
-|---|---|
-| Missing refunds | Unmatched provider credits with no ledger counterpart |
-| Duplicate charges | Same provider reference appearing in both webhook and sync |
-| Amount mismatches | Tolerance-based comparison (configurable, default ±$0.01) |
-| Timezone shifts | Normalizes all timestamps to UTC before matching |
-| Currency rounding | Applies bank rounding rules per currency pair |
+- One PostgreSQL transaction feed for transfers and exchanges, without duplicate entries.
+- Tracing of backend operations with correlation IDs, plus an inspector for the support team.
 
-## Architecture
+## Stack
 
-```
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│  Transaction     │────▶│  Matching        │────▶│  Discrepancy    │
-│  Loader          │     │  Engine          │     │  Classifier     │
-│  (ledger + API)  │     │  (fuzzy + exact) │     │  (rule-based)   │
-└─────────────────┘     └──────────────────┘     └────────┬────────┘
-                                                           │
-                        ┌──────────────────┐     ┌────────▼────────┐
-                        │  Report          │◀────│  Auto-Resolver  │
-                        │  Generator       │     │  (refund/flag)  │
-                        └──────────────────┘     └─────────────────┘
-```
-
-## Tech Stack
-
-- **Runtime:** Node.js 20, TypeScript 5
-- **Database:** PostgreSQL 16 (with advisory locks for concurrent runs)
-- **Scheduling:** n8n / cron
-- **Card provider:** Abstracted behind an adapter interface
-- **Testing:** Vitest, test fixtures with realistic transaction patterns
-
-## Project Structure
-
-```
-├── src/
-│   ├── loader/
-│   │   ├── ledger-loader.ts         # Reads from internal PostgreSQL ledger
-│   │   └── provider-adapter.ts      # Card provider API client (abstract)
-│   ├── matcher/
-│   │   ├── exact-matcher.ts         # Match by provider reference ID
-│   │   ├── fuzzy-matcher.ts         # Match by amount + date window
-│   │   └── dedup-filter.ts          # Remove webhook/sync duplicates
-│   ├── resolver/
-│   │   ├── missing-refund.ts        # Flag unmatched credits
-│   │   ├── amount-mismatch.ts       # Apply rounding tolerance
-│   │   └── auto-resolve.ts          # Mark false positives
-│   ├── report/
-│   │   └── discrepancy-report.ts    # Generate reconciliation report
-│   └── types/
-│       └── transaction.ts           # Shared interfaces
-├── test/
-│   ├── fixtures/                    # Sample transaction datasets
-│   └── matcher.test.ts
-├── docker-compose.yml
-└── README.md
-```
-
-## Key Design Decisions
-
-- **Two-pass matching** — First pass: exact match by provider reference ID. Second pass: fuzzy match remaining transactions by amount ± tolerance and date window (±24h). This catches timezone-shifted entries without false positives.
-- **Advisory locks** — PostgreSQL advisory locks prevent concurrent reconciliation runs from producing conflicting results.
-- **Tolerance configuration** — Amount tolerance is configurable per currency (e.g., $0.01 for USD, ¥1 for JPY). Exchange rate tolerance is set to 0.5% to catch rate manipulation attempts.
-- **Idempotent runs** — Each reconciliation run is identified by a UUID. Re-running the same period produces the same results without side effects.
-
-## Results
-
-In production, this system:
-- Found **7 missing refunds** totaling ~$739 that would have been lost
-- Correctly resolved **52 false mismatches** (timezone + rounding) that were flagged by the previous manual process
-- Runs daily in under 90 seconds for ~10,000 transactions
-
-## Setup
-
-```bash
-git clone https://github.com/PVPSMILE/node-payment-reconciler.git
-cd node-payment-reconciler
-npm install
-cp .env.example .env
-
-# Run with Docker
-docker compose up -d
-
-# Or run directly
-npm run reconcile -- --from 2025-01-01 --to 2025-01-31
-```
-
-## License
-
-MIT
+Node.js · TypeScript · PostgreSQL · DynamoDB · AWS · Node-RED · card provider and Visa APIs
